@@ -22,6 +22,11 @@ webkit-autoloader-host_v*.py
 webkit-autoloader-host.exe
 webkit-autoloader-host_v*.exe
 webkit-autoloader-host.spec
+ps5-linux-launcher-host.py
+ps5-linux-launcher-host_v*.py
+ps5-linux-launcher-host.exe
+ps5-linux-launcher-host_v*.exe
+ps5-linux-launcher-host.spec
 
 # OS / Python / logs / local references
 .DS_Store

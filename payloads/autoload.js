@@ -1,10 +1,10 @@
-// Third payload in each chain page. The exploit runs second and brings up elfldr
-// on port 9021, so this only has to stage the ELF and hand it over. No chain
-// selection happens here: the page is already built for one chain.
+// Final payload. The launcher orchestrator runs Wobkot Relapse first, which
+// brings up elfldr on port 9021, then calls this payload with the selected
+// Linux loader already in memory; this stages it and hands it over.
 //
-// Resources are embedded by remote-loader's builder, so the fetch below is
-// served from the page itself and still works after the exploit has taken the
-// process over.
+// It can also be run directly with loader resource names: when a combined page
+// embeds both builds, 12.xx firmwares use the 12.xx loader and everything else
+// uses the all-11/13 loader.
 const NR = { SOCKET: 0x61, CONNECT: 0x62, WRITE: 4, CLOSE: 6, MMAP: 0x1dd, MUNMAP: 0x49 };
 const DEFAULT_ELF = "ps5-linux-loader.elf";
 const FW12_ELF = "ps5-linux-loader-12xx.elf";
@@ -13,17 +13,36 @@ function failed(value) {
   return (value.low | 0) === -1;
 }
 
-// A combined page embeds two loaders. The 12.xx loader has the 12.xx offset
-// tables; the all-11/13 loader deliberately does not. Payload args carry the
-// two resource names (default, 12.xx); a single arg remains a manual override.
-function loaderCandidates(api) {
+function isTwelve(api) {
+  return /^12\./.test(String((api && api.fw) || ""));
+}
+
+function isBytes(value) {
+  return !!value && typeof value !== "string" &&
+    (value instanceof ArrayBuffer || ArrayBuffer.isView(value) ||
+      typeof value.byteLength === "number");
+}
+
+function asBytes(value) {
+  if (value instanceof ArrayBuffer) return new Uint8Array(value);
+  if (ArrayBuffer.isView(value)) return new Uint8Array(value.buffer, value.byteOffset, value.byteLength);
+  return new Uint8Array(value);
+}
+
+// A combined page embeds two loaders. The orchestrator normally passes the
+// selected binary as [name, bytes]; the name-only forms remain supported for
+// direct use and for the PC host page.
+function resolvePayload(api) {
   const args = api && Array.isArray(api.args) ? api.args : [];
-  const isTwelve = /^12\./.test(String((api && api.fw) || ""));
-  let names;
-  if (args.length >= 2) names = isTwelve ? [args[1], args[0]] : [args[0]];
-  else if (args.length === 1) names = [args[0], DEFAULT_ELF];
-  else names = isTwelve ? [FW12_ELF, DEFAULT_ELF] : [DEFAULT_ELF];
-  return names.filter((name, index, all) => name && all.indexOf(name) === index);
+  for (let i = 0; i + 1 < args.length; i++) {
+    if (typeof args[i] === "string" && isBytes(args[i + 1]))
+      return { names: [args[i]], bytes: args[i + 1] };
+  }
+  if (args.length && isBytes(args[0])) return { names: [], bytes: args[0] };
+  if (args.length >= 2)
+    return { names: isTwelve(api) ? [args[1], args[0]] : [args[0]] };
+  if (args.length === 1) return { names: [args[0]] };
+  return { names: isTwelve(api) ? [FW12_ELF, DEFAULT_ELF] : [DEFAULT_ELF] };
 }
 
 async function connect(api) {
@@ -45,19 +64,26 @@ async function connect(api) {
   return -1;
 }
 
-async function loadElf(api) {
-  const candidates = loaderCandidates(api);
-  let elfName = null;
-  let response = null;
-  for (let i = 0; i < candidates.length; i++) {
-    try {
-      const r = await fetch(candidates[i]);
-      if (r.ok) { response = r; elfName = candidates[i]; break; }
-    } catch (e) {}
+async function loadElf(api, payload) {
+  let elfName = payload.names[0] || "embedded Linux loader";
+  let bytes = payload.bytes ? asBytes(payload.bytes) : null;
+
+  if (!bytes) {
+    for (let i = 0; i < payload.names.length; i++) {
+      try {
+        const response = await fetch(payload.names[i]);
+        if (response.ok) {
+          elfName = payload.names[i];
+          bytes = new Uint8Array(await response.arrayBuffer());
+          break;
+        }
+      } catch (error) {}
+    }
   }
-  if (!response || !elfName) throw new Error("Could not load " + candidates.join(" or ") + ".");
-  const bytes = await response.arrayBuffer();
-  const view = new DataView(bytes);
+  if (!bytes)
+    throw new Error("Could not load " + payload.names.join(" or ") + ".");
+
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   if (bytes.byteLength < 0x1000 || view.getUint32(0, true) !== 0x464c457f)
     throw new Error(elfName + " is not an ELF binary.");
   const size = bytes.byteLength;
@@ -65,9 +91,16 @@ async function loadElf(api) {
   const base = await api.chain.syscall(NR.MMAP, 0, mapped, 3, 0x1002, -1, 0);
   if (failed(base)) throw new Error("Could not map " + elfName + ".");
   try {
-    let i = 0;
-    for (; i + 4 <= size; i += 4) api.p.write4(base.add32(i), view.getUint32(i, true));
-    for (; i < size; i++) api.p.write1(base.add32(i), view.getUint8(i));
+    if (typeof api.p.writeBytes === "function") {
+      // Bulk copy, one TypedArray.set per memory window.
+      const chunk = api.p.memoryWindowSize > 0 ? api.p.memoryWindowSize : 0x10000;
+      for (let offset = 0; offset < size; offset += chunk)
+        api.p.writeBytes(base.add32(offset), bytes.subarray(offset, Math.min(offset + chunk, size)));
+    } else {
+      let i = 0;
+      for (; i + 4 <= size; i += 4) api.p.write4(base.add32(i), view.getUint32(i, true));
+      for (; i < size; i++) api.p.write1(base.add32(i), view.getUint8(i));
+    }
     if ((api.p.read4(base) >>> 0) !== 0x464c457f)
       throw new Error(elfName + " copy failed.");
     return { name: elfName, base, size, mapped };
@@ -78,15 +111,11 @@ async function loadElf(api) {
 }
 
 return async function (api) {
-  // Payload three of three, so the exploit has already run. If it did not publish
-  // kernel access then nothing was achieved and no ELF should be sent.
-  if (!api.krw) throw new Error("The exploit did not complete; no ELF was sent.");
-
-  const elf = await loadElf(api);
+  const elf = await loadElf(api, resolvePayload(api));
   await api.log("Autoload: staging " + elf.name + " (" + elf.size + " bytes)...", "info");
   let fd = -1;
   try {
-    // The exploit brings elfldr up itself; give it a moment to start listening.
+    // Wobkot Relapse brings elfldr up itself; give it a moment to listen.
     for (let attempt = 0; attempt < 50; attempt++) {
       fd = await connect(api);
       if (fd >= 0) break;

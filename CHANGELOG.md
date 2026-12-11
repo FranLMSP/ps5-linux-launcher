@@ -2,6 +2,17 @@
 
 All notable changes to this project will be documented in this file.
 
+## [v0.2.0] - 2026-12-11
+
+### Fully offline Wobkot chain
+* **Offline exploit chain**: The launcher now bundles **Wobkot Relapse** and runs it entirely from the cached page. No local IP, network connection, or active network interface is required.
+* **Firmware range**: Support is now **3.00–13.60**, including **12.60** and 9.05, using the modular [ps5-webkit-remote-loader](https://github.com/itsPLK/ps5-webkit-remote-loader) runtime.
+* **Single autoloader flow**: Replaced the per-chain (Poops/Relapse) pages, the installer exploit chooser, and the `localStorage` routing with one modular page and one `payloads/autoloader.js` orchestrator.
+* **Existing elfldr hand-off**: If an ELF loader is already listening on `127.0.0.1:9021`, the launcher sends the Linux loader directly instead of running the exploit again.
+* **Firmware-matched loader**: 12.xx firmwares use `ps5-linux-loader-12xx.elf`; all others use `ps5-linux-loader.elf`.
+* Updated dependencies: [ps5-elfldr](https://github.com/itsPLK/ps5-elfldr) v0.28, [ps5-unified-autoloader](https://github.com/itsPLK/ps5-unified-autoloader) v0.1.8, [ps5-webkit-remote-loader](https://github.com/itsPLK/ps5-webkit-remote-loader) v0.3.2 with Wobkot.
+* **Removed**: Poops support and the network-dependent Relapse path.
+
 ## [v0.6.2] - 2026-10-28
 
 - Updated [ps5-unified-autoloader](https://github.com/itsPLK/ps5-unified-autoloader) to v0.1.6

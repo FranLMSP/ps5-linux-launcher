@@ -1,214 +1,150 @@
 # PS5 Linux Launcher architecture
 
-This repository installs an offline homescreen app and bundles a standalone HTML
-page built by `third_party/ps5-webkit-remote-loader`. Remote-loader owns WebKit,
-firmware offsets, the ROP worker, Poops, Relapse, and the standalone runtime.
-It also owns the shared native installer helpers and SDK Docker recipe. This
-repository provides `include/installer_config.h` for its app name, title ID,
-assets and log prefix. Remote-loader has no dependency on this repository.
-The installer has a small exploit chooser and cache progress bar. The exploit
-runs directly in the standalone page, without an iframe or generated-code patches.
+This repository installs an offline homescreen app whose page runs a complete
+WebKit/kernel chain and then boots Linux. It is a fork of
+[ps5-webkit-autoloader](https://github.com/itsPLK/ps5-webkit-autoloader) and
+builds on `third_party/ps5-webkit-remote-loader`, which owns the WebKit userland,
+the Wobkot runtime, firmware handling, the ROP worker, the standalone runtime and
+the shared native installer helpers. This repository supplies the Linux-loader
+payload, the installer branding and the release packaging.
+
+The installer and runtime are fully offline. After the one-time cache install the
+console needs no local IP, network connection or active network interface.
 
 ## Runtime
 
-`tools/build_standalone.py` builds **one standalone page per chain**, and each
-page carries three ordinary payloads. The loader first prepares the WebKit memory
-primitive and ROP worker, then runs this queue:
+`tools/build_modular_page.py` assembles one page directory. It stages:
 
-1. `elfldr-check.js` connects to `127.0.0.1:9021`. If a loader accepts the
-   connection, the console is already jailbroken: it stages the firmware-matched
-   Linux loader into an anonymous mapping, streams it over that same socket, and
-   requests `api.stopQueue()`, skipping the exploit and autoload. A refused
-   connection allows the queue to proceed; an unexpected probe, hand-off or cleanup
-   error stops it instead of retrying a kernel exploit blindly. No kernel access is
-   required for this path. A combined page embeds both loader builds; the payload
-   picks `ps5-linux-loader-12xx.elf` when `api.fw` starts with `12.`, and the
-   all-11/13 `ps5-linux-loader.elf` otherwise (with the other as a fallback).
-2. `poops.js` (or `relapse.js`) runs unmodified from the submodule. It establishes
-   kernel access and brings up elfldr/kexp itself on port 9021.
-3. `autoload.js` then stages the same firmware-matched ELF into an anonymous
-   mapping and streams it to elfldr. It selects nothing else: the page is already
-   built for one chain.
+- `src/` and `offsets/` from remote-loader,
+- `vendor/wobkot/` (userland, kernel, and the PS5 Relapse implementation),
+- `shared/` (shellcode, `kexp`, and elfldr),
+- `payloads/relapse.js` (Wobkot invocation boundary),
+- `payloads/autoloader.js` (this repository's orchestrator),
+- `payloads/autoload.js` (this repository's ELF hand-off),
+- `ps5-linux-loader.elf` and, when present, `ps5-linux-loader-12xx.elf`.
 
-The payload queue runs in order: `[1/3] elfldr-check.js`, `[2/3] poops.js`
-(or `relapse.js`), then `[3/3] autoload.js`. Each payload runs directly in the page
-context without wrappers.
+The generated page runs exactly one top-level payload:
 
-The installation flow is choose, then cache:
-
-1. The installer page loads with no `?exploit=`. On firmware that supports both
-   chains it shows the prompt, records nothing, and — importantly — registers no
-   AppCache handlers, so nothing downloads behind the buttons.
-2. The server withholds `manifest="/cache.appcache"` from the entry page until the
-   request carries a supported `?exploit=`, because AppCache starts on that
-   attribute and JS runs too late to stop it. Firmware with only one chain needs
-   no question, so it is served with the attribute immediately.
-3. Choosing records `localStorage.wkal_pending` and reloads with the choice. That
-   reload is what starts the cache.
-4. Once the cache completes, the page checks the `__complete__` marker and calls
-   `/install`. Only on success is `wkal_pending` promoted to `wkal_exploit` and
-   cleared.
-
-Two keys, so the one the pointer reads means "an install completed". A choice is
-never written over the installed one on the way in, so a failed install leaves the
-previous autoloader intact and launchable; only a finished `/install` changes what
-is installed. This is also what makes "Currently installed: X" in the prompt
-truthful rather than "whatever was last clicked".
-
-Both chain pages are cached once caching starts, so switching later costs nothing
-and never re-downloads anything.
-
-The server's part is decided strictly per request, from the query string and the
-User-Agent, without maintaining server-side state or remembered choices.
-
-**Both chain pages are always cached (~9.4 MB uncompressed).** The cached bytes
-therefore do not depend on the choice, so switching chains changes one storage key
-and touches nothing in the AppCache — there is no cache to invalidate. This is
-deliberate and load bearing: caching both pages at once makes subsequent chain
-switches instant and offline, with zero network or cache invalidation risk.
-
-The server's only selection logic is deciding per request whether to include the
-`manifest="/cache.appcache"` attribute on `/index.html`. It stores no selection state
-in memory or C variables.
-
-The upstream firmware table rejects unsupported firmware before running WebKit.
-Supported versions are the remote-loader offset tables in the 7.00–13.60 range.
-Poops works without an active network interface; Relapse needs a connected local
-network interface, but no Internet access.
-
-## Build
-
-`Makefile` calls the upstream builders without transforming their output:
-
-- `make page`: verify/download dependencies, then call `tools/build_standalone.py`
-  once per chain with `payloads/elfldr-check.js::<loader_args>`, that chain's
-  exploit, then `payloads/autoload.js::<loader_args>`, plus
-  `--elfldr` and one `--embed` per loader. When `ps5-linux-loader.12xx.elf` is
-  present, `<loader_args>` names both the default and 12.xx resources and both are
-  embedded; otherwise it names one. A renamed `AUTOLOAD_PAYLOAD_VIRTUAL` still
-  works. Outputs: `build/autoloader/{poops,relapse}.html`.
-  The exploits are submodule paths, resolved relative to the submodule root.
-- `make all`: stage the installer page, stable pointer and generated HTML; generate
-  a compressed C registry and AppCache manifest; compile `installer.elf` with the
-  PS5 SDK. Both installers compile remote-loader's `installer/common` sources;
-  product-specific main loops and HTTP routing stay in their own repositories.
-  Docker provides the SDK and libmicrohttpd from remote-loader's Docker recipe.
-- `make host HOST_PAYLOAD=<installer.elf>`: build standalone setup pages for both
-  chains (Relapse and Poops) embedding that installer, then package them via
-  remote-loader's `tools/build_host.py` into `webkit-autoloader-host.py`. At runtime,
-  the host serves Relapse by default and automatically routes firmwares incompatible
-  with Relapse (9.05) to Poops.
-  Use a versioned ELF path outside the native `installer.elf` target when building
-  the host on a machine without the SDK.
-- `make dev`: serve the generated chain pages on localhost:8123.
-- `make clean`: remove generated pages, registry and unversioned artifacts; retain
-  verified downloads in `build/deps/` for offline rebuilds.
-
-`PAGE_CSS` and `PAGE_JS` default to `frontend/autoloader/style.css` and `app.js`,
-providing the log panel, progress bar, and status footer on both chain pages and the
-PC setup page. The script moves the existing console into the panel and observes
-its log lines for progress; it never wraps the exploit or replaces its APIs.
-Completion waits for the queue summary, including payload cleanup. An existing
-ELF loader is reported as the recipient of the Linux loader; failures stay visible
-in the log.
-`tools/gen_version.py --page-config` supplies the footer's version and build time
-as an inline startup script. No additional network resources are needed.
-
-Override `PAGE_CSS` and `PAGE_JS` to pass other files to the upstream HTML builder.
-CSS is embedded after the default styles in the
-head. Each JavaScript file runs in its own async function before module boot and
-the exploit; use top-level `await` or return a promise for work that must finish
-first. Multiple files run in argument order, and startup errors stop boot.
-
-```sh
-make page PAGE_CSS=path/to/theme.css PAGE_JS=path/to/setup.js
-# Or build the upstream plain console:
-make page PAGE_CSS= PAGE_JS=
+```js
+{ name: "autoloader.js", url: "payloads/autoloader.js",
+  args: ["ps5-linux-loader.elf", "ps5-linux-loader-12xx.elf"] }
 ```
 
-The variables accept whitespace-separated lists of paths relative to the working
-directory. Startup scripts can prepare the DOM and share state through `window`;
-they have no payload `api`. Inline assets needed during offline startup. This
-keeps appearance changes in CSS/JS files here instead of rewriting generated HTML
-or changing the exploit sources.
+The orchestrator (`payloads/autoloader.js`) then:
 
-`tools/download_deps.sh` downloads the pinned itsPLK elfldr and unified-autoloader
-release assets, caching verified digest sidecars. kexp is the binary bundled by
-remote-loader. Submodule initialization is non-recursive: remote-loader's nested
-copy of this repository is not a build input.
+1. Probes `127.0.0.1:9021`. If elfldr accepts the connection the console is
+   already jailbroken: it fetches `autoload.js` and the firmware-matched loader,
+   hands the loader to that elfldr, requests `api.stopQueue()`, and stops. The
+   kernel exploit is not run again.
+2. Otherwise checks whether the process is already uid 0. If it is, but no
+   elfldr is listening, it stops with an explanation rather than running the
+   exploit twice.
+3. Pre-fetches `payloads/relapse.js`, `payloads/autoload.js` and the loader
+   bytes **before** any kernel exploit runs, because fetches after the jailbreak
+   are not guaranteed to survive.
+4. Runs `payloads/relapse.js`, which calls Wobkot's Relapse implementation and
+   brings up elfldr on port 9021.
+5. Runs `autoload.js` with the prefetched bytes: it maps the ELF, streams it to
+   elfldr, then unmaps and closes the socket.
 
-`build_release.sh` pins `BUILD_VERSION` once across Docker, HTML/cache generation,
-and PC host packaging, then writes versioned ELF/Python artifacts. GitHub Actions
-also packages the Python host as a Windows executable.
+The 12.xx loader has the 12.xx offset tables; the all-11/13 loader deliberately
+does not. The orchestrator chooses `ps5-linux-loader-12xx.elf` when `api.fw`
+starts with `12.`, and `ps5-linux-loader.elf` otherwise, falling back to the
+other resource if one is missing.
 
-Remote-loader changes live on `refactor/minimal-autoloader`: `--embed URL=FILE`
-adds inline fetch resources, `--elfldr [URL=]FILE` overrides the loader binary without
-editing generated HTML, and the host builder accepts `--page` and `--name`.
-Its probe verifies embedded file sizes and input digests, including external assets.
+Wobkot's Relapse covers PS5 firmware **3.00–13.60**, online or offline. The
+remote-loader adapter rejects firmware outside that range before running WebKit.
 
-The target payload ELF (`ps5-unified-autoloader` for offline autoloader pages, or
-the installer ELF for the PC setup host) is embedded via `--embed`.
+## Installation flow
 
-## Offline installation
+There is no exploit chooser. The installer page carries
+`manifest="/cache.appcache"` unconditionally and starts caching as soon as the
+browser loads it.
 
-The installer serves on `127.0.0.1:18181` only. On dual-chain firmwares, its browser
-page prompts the user to select Poops or Relapse before starting caching. Choosing
-reloads with `?exploit=<chain>`, allowing the HTTP server to include the manifest
-attribute. The page displays AppCache download progress and calls `/install` once
-caching completes (`cached`, `noupdate`, or `updateready`). Upon successful install,
-`wkal_pending` is promoted to `wkal_exploit` in `localStorage`. The installer validates
-the version marker before creating the shortcut. Cache errors leave the installer
-running and offer a user-confirmed WebKit-data clear; the native installer then
-reopens the browser to retry.
+1. The HTTP server decides per request, from the `User-Agent` (or a `?fw=`
+   argument used for desktop preview), whether the firmware is supported
+   (3.00–13.60). Unsupported firmware is served the entry page **without** the
+   manifest attribute, so the page displays a message and requests `/exit`
+   without starting a cache.
+2. The browser caches the single modular app, including both loader ELFs.
+3. On `cached`, `noupdate` or `updateready`, the page verifies the versioned
+   `__complete__` marker and calls `/install`.
+4. Only after `/install` succeeds does the native installer create the
+   homescreen shortcut and stop the server.
+
+The stable `/app/index.html` pointer also verifies `__complete__` before
+redirecting to `/app/<version>/index.html`. A partial cache can never launch the
+app.
 
 The cache layout is:
 
 ```text
-/index.html                  installer/cache entry
-/logo.svg                    installer logo asset
-/cache.appcache              generated manifest
-/app/index.html              stable homescreen pointer
-/app/<version>/poops.html    chain page: elfldr-check.js, poops.js, then autoload.js
-/app/<version>/relapse.html  chain page: elfldr-check.js, relapse.js, then autoload.js
-/app/<version>/__complete__  version marker, last in CACHE
+/index.html                                  installer/cache entry
+/logo.svg                                    installer logo asset
+/cache.appcache                              generated manifest
+/app/index.html                              stable homescreen pointer
+/app/<version>/index.html                    modular autoloader app
+/app/<version>/src/...                       remote-loader runtime
+/app/<version>/vendor/wobkot/...             Wobkot runtime
+/app/<version>/offsets/...                   firmware offset tables
+/app/<version>/payloads/autoloader.js        orchestrator
+/app/<version>/payloads/relapse.js           Wobkot Relapse boundary
+/app/<version>/payloads/autoload.js          ELF hand-off
+/app/<version>/ps5-linux-loader.elf          all-11/13 loader
+/app/<version>/ps5-linux-loader-12xx.elf     12.xx loader (when present)
+/app/<version>/shared/...                    elfldr, kexp, shellcode
+/app/<version>/__complete__                  version marker, last in CACHE
 ```
 
-The pointer checks the marker before navigating, then sends the user to the chain
-page they chose, so partial cache downloads cannot start the app. The HTTP server
-serves the standalone chain pages verbatim. It withholds the installer's manifest
-attribute until a supported choice is present, as described above.
+The HTTP server's only firmware logic is inclusion of the manifest attribute on
+`/index.html`; it stores no chain selection in memory or on disk.
 
-`SIMULATE=1|2` and `tools/build_cache_corruption_test_elfs.sh` are available for
-hardware testing of failed-cache repair.
+## Build
+
+- `make page`: verify/download dependencies, then call
+  `tools/build_modular_page.py` to stage `build/autoloader/`.
+- `make all`: stage the installer page, stable pointer and modular app into
+  `frontend/dist/`; generate a compressed C registry and AppCache manifest;
+  compile the installer ELF with the PS5 SDK. Docker provides the SDK and
+  libmicrohttpd from remote-loader's Docker recipe.
+- `make host HOST_PAYLOAD=<installer.elf>`: build the modular page embedding the
+  installer ELF, then package it with remote-loader's `tools/build_host.py` into
+  `ps5-linux-launcher-host.py` for PC-hosted setup.
+- `make dev`: serve the generated modular page on localhost:8123.
+- `make clean`: remove generated pages, registry and unversioned artifacts;
+  retain verified downloads in `build/deps/` for offline rebuilds.
+
+`tools/download_deps.sh` downloads the pinned itsPLK elfldr and
+unified-autoloader release assets, caching verified digest sidecars. The Wobkot
+runtime and remote-loader sources come from the submodules; run
+`git submodule update --init --recursive` so `vendor/wobkot` is populated.
+
+`build_release.sh` pins `BUILD_VERSION` once across Docker, page/cache
+generation, and host packaging, then writes versioned ELF/Python artifacts.
+GitHub Actions also packages the Python host as a Windows executable.
 
 ## Verification
 
 `make test-native` runs remote-loader's common native helper tests on Linux (or
 inside the SDK container). PS5 services are stubbed and all `/user` filesystem
 operations are redirected into a temporary tree. The tests cover installation
-and updates with two app configurations, embedded resources, service errors,
-notifications, browser launch, foreground-user cleanup, long-log truncation and
-raw DEFLATE. Native ELF compilation still uses the PS5 SDK.
+and updates, embedded resources, service errors, notifications, browser launch,
+foreground-user cleanup, long-log truncation and raw DEFLATE.
 
-`make test` runs the four offline suites. `tools/test_elfldr_check.js` drives the
-real check payload through the upstream queue, verifying that an accepted socket
-receives the whole ELF directly, that refused sockets continue, that descriptor
-and mapping cleanup happens, and that hand-off errors stop the queue. It also
-checks the skipped exploit/autoload, custom payload names, and 11.xx/12.xx/13.xx
-loader selection with the 12.xx-to-default fallback.
-`tools/test_autoload_payload.js` covers the third payload: ELF staging into the
-mapping, the hand-off to elfldr, short socket writes, the missing-`krw` refusal,
-cleanup on failure, and the same firmware-aware loader selection.
-`tools/test_installer.js` checks the installer's cache events, the marker gate,
-choice gating in both orders, error handling, repair confirmation and the pointer.
-`tools/test_selection_flow.js` checks that a pick is stored on the origin and that
-the pointer routes to the matching chain page, that lone-chain firmware neither
-prompts nor leaves the choice unset, and that both chain pages are staged and
-cached so a switch never invalidates anything.
+`make test` runs the offline suites:
 
-Upstream `third_party/ps5-webkit-remote-loader/tools/probe_standalone.js` and
-`tools/boot_probe.js` check the generated HTML, inline resources, modules, firmware
-offsets and boot order. `SIMULATE=1|2` builds and
-`tools/build_cache_corruption_test_elfs.sh` cover failed-cache repair.
+- `tools/test_modular_build.py` verifies the staged Wobkot runtime, both Linux
+  loader binaries, and the generated payload args.
+- `tools/test_autoloader_payload.js` drives the orchestrator: direct hand-off to
+  an existing elfldr, Relapse+autoload, 11.xx/12.xx/13.xx loader selection, the
+  12.xx-to-default fallback, and safe stops on probe/exploit/hand-off failures.
+- `tools/test_autoload_payload.js` covers ELF staging, prefetched bytes, short
+  socket writes, cleanup, and the same firmware-aware loader selection.
+- `tools/test_installer.js` checks cache events, the marker gate, the firmware
+  gate, error handling, repair confirmation and the pointer.
+- `tools/test_offline_flow.js` pins the single-app shape: no chooser, no
+  `localStorage` routing, no per-chain pages.
 
 None of this can establish exploit reliability; that needs a PS5 hardware run.
+`SIMULATE=1|2` and `tools/build_cache_corruption_test_elfs.sh` remain available
+for hardware testing of failed-cache repair.

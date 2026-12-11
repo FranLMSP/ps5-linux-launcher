@@ -1,7 +1,7 @@
 #pragma once
 
 /* Base version of the PS5 Linux Launcher content. */
-#define WKAL_VERSION "0.1.0"
+#define WKAL_VERSION "0.2.0"
 
 /* Full build version */
 #include "wkali_version.h"

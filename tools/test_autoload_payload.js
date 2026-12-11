@@ -1,9 +1,6 @@
-// Offline checks for the third payload: stage the ELF, hand it to elfldr.
-//
-// payloads/autoload.js runs as payload 3 of 3, after the chain exploit has run
-// and published api.krw, so there is no chain selection here to test: the page
-// is already built for one chain. What is left is a syscall against a socket and
-// a copy into a mapping, all of which can be driven from here with a fake api.
+// Offline checks for the final payload: stage the selected Linux loader and
+// hand it to elfldr. The orchestrator usually passes [name, bytes]; name-only
+// forms are also exercised so the page still works when used directly.
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
@@ -27,19 +24,7 @@ async function run(options = {}) {
   let unmapped = 0;
   const fw = options.fw || '11.00';
   const args = options.args || [];
-  const isTwelve = /^12\./.test(fw);
-  const defaultElf = 'ps5-linux-loader.elf';
-  const fw12Elf = 'ps5-linux-loader-12xx.elf';
-  const allowed = (args.length >= 2
-    ? (isTwelve ? [args[1], args[0]] : [args[0]])
-    : args.length === 1
-      ? [args[0], defaultElf]
-      : (isTwelve ? [fw12Elf, defaultElf] : [defaultElf]))
-    .filter((name, index, all) => name && all.indexOf(name) === index);
   const api = {
-    // Payload 3: the exploit already ran, so krw is present unless we are
-    // testing the case where it did not.
-    krw: options.noKrw ? null : {},
     args,
     fw,
     log: async () => {},
@@ -48,20 +33,23 @@ async function run(options = {}) {
       write1(p, n) { memory.set(p.low, n & 255); },
       write4(p, n) { for (let i = 0; i < 4; i++) memory.set(p.low + i, (n >>> (i * 8)) & 255); },
       read4(p) { return [0, 1, 2, 3].reduce((v, i) => v | (memory.get(p.low + i) << (i * 8)), 0); },
+      writeBytes(p, buffer) {
+        for (let i = 0; i < buffer.length; i++) memory.set(p.low + i, buffer[i]);
+      },
+      memoryWindowSize: 0x4000,
     },
     chain: { async syscall(n, a, b, c) {
       if (n === 0x61) return pointer(12);
       if (n === 0x62) {
         connections++;
         assert.deepEqual(Array.from({ length: 8 }, (_, i) => memory.get(b.low + i)), [16, 2, 0x23, 0x3d, 127, 0, 0, 1]);
-        // The exploit brings elfldr up; options.loaderFails makes it never listen.
+        // Wobkot Relapse brings elfldr up; options.loaderFails makes it never listen.
         return pointer(options.loaderFails ? -1 : 0);
       }
       if (n === 6) { closed++; return pointer(0); }
       if (n === 0x1dd) { events.push('map'); return pointer(options.mmapFails ? -1 : mapped.low); }
       if (n === 0x49) { unmapped++; return pointer(0); }
       if (n === 4) {
-        assert(api.krw, 'the payload must not send an ELF without kernel access');
         if (options.writeFails) return pointer(-1);
         const count = Math.min(c, 113); // Exercise short writes and the final tail.
         for (let i = 0; i < count; i++) sent.push(memory.get(b.low + i));
@@ -71,11 +59,10 @@ async function run(options = {}) {
     } },
   };
   const sandbox = {
-    api, console, DataView, Uint8Array,
+    api, console, DataView, Uint8Array, ArrayBuffer,
     setTimeout(fn) { fn(); },
     fetch: async (path) => {
       events.push(path);
-      assert(allowed.includes(path), 'fetched an unexpected ELF: ' + path);
       return {
         ok: !options.fetchFails && !(options.missing || []).includes(path),
         arrayBuffer: async () => options.badElf ? new ArrayBuffer(8) : bytes.buffer,
@@ -90,7 +77,7 @@ async function run(options = {}) {
 }
 
 (async () => {
-  // The happy path: the whole ELF arrives intact.
+  // The happy path: the whole loader arrives intact.
   const ok = await run();
   assert.ifError(ok.error);
   assert.deepEqual(ok.sent, [...ok.bytes]);
@@ -99,11 +86,11 @@ async function run(options = {}) {
   assert.equal(ok.connections, 1);
   assert.deepEqual(ok.events, ['ps5-linux-loader.elf', 'map']);
 
-  // Custom named payload passed via payload args.
-  const custom = await run({ args: ['ps5-unified-autoloader-v0.1.6-e7093cd.elf'] });
+  // A single custom name is used as-is; no firmware guessing is applied.
+  const custom = await run({ args: ['custom-loader.elf'] });
   assert.ifError(custom.error);
   assert.deepEqual(custom.sent, [...custom.bytes]);
-  assert.deepEqual(custom.events, ['ps5-unified-autoloader-v0.1.6-e7093cd.elf', 'map']);
+  assert.deepEqual(custom.events, ['custom-loader.elf', 'map']);
 
   // A combined page embeds both loaders; 12.xx selects the dedicated one.
   const fw12 = await run({ fw: '12.60' });
@@ -111,8 +98,8 @@ async function run(options = {}) {
   assert.deepEqual(fw12.events, ['ps5-linux-loader-12xx.elf', 'map']);
   assert.deepEqual(fw12.sent, [...fw12.bytes]);
 
-  // Explicit two-arg names (the Makefile's combined build) select the 12.xx
-  // resource on 12.xx and the default one elsewhere.
+  // Explicit two-arg names select the 12.xx resource on 12.xx and the default
+  // one elsewhere.
   const combined = await run({ fw: '12.60', args: ['all.elf', 'twelve.elf'] });
   assert.ifError(combined.error);
   assert.deepEqual(combined.events, ['twelve.elf', 'map']);
@@ -123,6 +110,15 @@ async function run(options = {}) {
   assert.ifError(fw13.error);
   assert.deepEqual(fw13.events, ['ps5-linux-loader.elf', 'map']);
 
+  // The orchestrator passes the already-prefetched binary as [name, bytes].
+  const bytes = new Uint8Array(0x1007);
+  bytes.set([0x7f, 0x45, 0x4c, 0x46]);
+  for (let i = 4; i < bytes.length; i++) bytes[i] = i & 255;
+  const prefetched = await run({ fw: '12.60', args: ['twelve.elf', bytes.buffer] });
+  assert.ifError(prefetched.error);
+  assert.deepEqual(prefetched.events, ['map'], 'prefetched bytes must not be fetched again');
+  assert.deepEqual(prefetched.sent, [...prefetched.bytes]);
+
   // A combined page without the 12.xx resource falls back to the default
   // loader instead of leaving the user with an empty autoload.
   const fallback = await run({ fw: '12.60', missing: ['ps5-linux-loader-12xx.elf'] });
@@ -131,9 +127,10 @@ async function run(options = {}) {
     ['ps5-linux-loader-12xx.elf', 'ps5-linux-loader.elf', 'map']);
   assert.deepEqual(fallback.sent, [...fallback.bytes]);
 
-  // No kernel access means nothing is sent at all, and nothing is mapped.
+  // Wobkot's Relapse does not publish api.krw; the final payload must not
+  // require it. Nothing is sent only when the loader itself cannot be loaded.
   for (const options of [
-    { noKrw: true }, { fetchFails: true }, { badElf: true }, { mmapFails: true },
+    { fetchFails: true }, { badElf: true }, { mmapFails: true },
   ]) {
     const result = await run(options);
     assert(result.error, 'expected a failure for ' + JSON.stringify(options));
@@ -149,5 +146,5 @@ async function run(options = {}) {
     assert.equal(result.unmapped, 1, 'the mapping must be released');
   }
 
-  console.log('Autoload checks passed: ELF staging, hand-off to elfldr, short writes and cleanup.');
+  console.log('Autoload checks passed: ELF staging, prefetched bytes, hand-off to elfldr, short writes and cleanup.');
 })().catch(error => { console.error(error); process.exitCode = 1; });

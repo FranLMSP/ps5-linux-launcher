@@ -115,12 +115,11 @@ def compress_entry(data):
 
 
 def build_manifest(files, version, build_time, app_dir, pointer_path, marker_path):
-    """Cache the app, the stable pointer, then the version marker.
+    """Cache the single offline app, the stable pointer, then the version marker.
 
-    The cached bytes do not depend on which exploit was chosen: both sources are
-    embedded in the app page, and the choice itself lives in localStorage. So
-    there is nothing per-chain to list, and nothing to invalidate when it
-    changes.
+    There is no per-chain selection: the modular Wobkot chain and both Linux
+    loader builds live in one app directory, so there is nothing to invalidate
+    when the console firmware changes.
     """
     lines = [
         "CACHE MANIFEST",

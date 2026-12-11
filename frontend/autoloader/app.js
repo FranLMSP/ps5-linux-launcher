@@ -1,5 +1,5 @@
-// Presentation only: runs through the standalone builder's awaited --js hook.
-// Keep the actual console, payloads and exploit in this document.
+// Presentation only. The console, payloads and exploit all live in the page.
+// This script only observes the native log and drives the progress bar.
 (function () {
   'use strict';
   var output = document.getElementById('console');
@@ -28,8 +28,8 @@
       (config.buildTime ? ' (built ' + config.buildTime + ')' : '');
   }
   var footer = element('div', 'footer', document.body);
-  element('div', 'buildInfo', footer, 'PS5 Linux Launcher (based on webkit autoloader by PLK)' +
-    (config.version ? ' v' + config.version : '') +
+  element('div', 'buildInfo', footer, 'PS5 Linux Launcher' +
+    (config.version ? ' v' + config.version : '') + ' by PLK' +
     (config.buildTime ? ' (built ' + config.buildTime + ')' : ''));
   var source = element('div', 'sourceInfo', footer, 'This project is free and open source: ');
   var link = element('a', 'sourceLink', source, 'github.com/FranLMSP/ps5-linux-launcher');
@@ -55,16 +55,14 @@
     if (summary) {
       finished = true;
       if (Number(summary[1]) !== 0) update(percent, 'Autoload failed. See the log above.', 'error');
-      else update(100, sent ? 'Autoload finished.' : 'Payloads finished.', 'done');
+      else update(100, sent ? 'Autoload finished. Booting Linux...' : 'Payloads finished.', 'done');
       return;
     }
     if (/queue stopped:/.test(text)) {
       finished = true;
       if (error) update(percent, 'Stopped. See the log above.', 'error');
-      else if (/Linux loader was sent to the already-running ELF loader/.test(text))
-        update(100, 'Linux loader sent to the already-running ELF loader.', 'done');
-      else if (/ELF loader is already accepting connections/.test(text))
-        update(100, 'ELF loader already running. Nothing to do.', 'done');
+      else if (/(?:already-running ELF loader|sent the Linux loader|ELF loader is already)/i.test(text))
+        update(100, 'Linux loader sent. Nothing else to do.', 'done');
       else update(percent, 'Stopped. See the log above.', 'stopped');
       return;
     }
@@ -73,20 +71,17 @@
       return;
     }
     if (finished) return;
-    if (/ELF loader already running; sending/.test(text))
-      update(90, 'Sending Linux loader to the already-running ELF loader...');
-    else if (/Autoload: sent \d+ bytes/.test(text)) {
+    if (/Autoload: sent \d+ bytes/.test(text)) {
       sent = true;
       update(98, 'Finishing autoload...');
-    } else if (/\[3\/3\].*autoload\.js/.test(text)) update(95, 'Loading autoload payload...');
-    else if (/payloads loaded|elfldr.*listening/i.test(text)) update(90, 'ELF loader ready...');
-    else if (/privileges ready/i.test(text)) update(80, 'Privileges ready...');
-    else if (/read and write ready/i.test(text)) update(65, 'Kernel read/write ready...');
-    else if (/Starting kernel exploit|\[2\/3\]/i.test(text)) update(40, 'Starting kernel exploit...');
-    else if (/\[1\/3\].*elfldr-check\.js/.test(text)) update(35, 'Checking ELF loader...');
-    else if (/Worker chain: ready/i.test(text)) update(30, 'WebKit ready...');
-    else if (/ARW ready/i.test(text)) update(20, 'Preparing WebKit...');
-    else if (/Starting WebKit exploit/i.test(text)) update(10, 'Starting WebKit exploit...');
+    } else if (/Staging and sending|Autoload: staging/i.test(text)) update(95, 'Loading Linux loader...');
+    else if (/Wobkot Relapse completed|Created bin thread|kernel exploit complete, we are root/i.test(text)) update(90, 'ELF loader ready...');
+    else if (/Achieved jailbreak|ps9_stage4.*PASS/i.test(text)) update(80, 'Privileges ready...');
+    else if (/Achieved (?:unrestricted kernel RW|kernel ARW)|ps8_stage3.*PASS/i.test(text)) update(65, 'Kernel read/write ready...');
+    else if (/Wobkot Relapse|===RELAPSE===|kernel exploit starting/i.test(text)) update(40, 'Starting kernel exploit...');
+    else if (/Wobkot userland ready|Achieved ROP/i.test(text)) update(30, 'WebKit ready...');
+    else if (/Achieved ARW/i.test(text)) update(20, 'Preparing WebKit...');
+    else if (/Starting Wobkot userland/i.test(text)) update(10, 'Starting WebKit exploit...');
     else {
       var stage = /\bSTAGE\s*([0-5])\b/i.exec(text);
       if (stage) update(40 + Number(stage[1]) * 10, 'Running kernel exploit...');
