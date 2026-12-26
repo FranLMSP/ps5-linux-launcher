@@ -48,6 +48,12 @@ If you aren't jailbroken yet, host the setup page locally on your PC:
 3. The launcher runs the offline Wobkot Relapse chain for your firmware and automatically sends the matching `ps5-linux-loader.elf` to boot Linux.
 4. Follow the normal Linux boot sequence (rest mode/power button as described in ps5-linux docs).
 
+## Coexisting with WebKit Autoloader
+
+This launcher and upstream [ps5-webkit-autoloader](https://github.com/itsPLK/ps5-webkit-autoloader) can be installed side by side. Since v0.2.1 this launcher uses its own browser origin (`http://127.0.0.1:18182`, title ID `WKAL00002`) while WebKit Autoloader stays on `http://127.0.0.1:18181` (`WKAL00001`). Browser AppCache is per-origin, so the two apps no longer overwrite each other's cached `/app/index.html` and launching WebKit Autoloader no longer boots Linux.
+
+If you previously installed v0.2.0 (which shared port 18181), re-run the WebKit Autoloader installer once to restore its own cache on 18181; otherwise its old cache entry still points at the Linux page until WebKit data is cleared.
+
 ## Building from source
 
 Requirements:

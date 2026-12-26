@@ -1,13 +1,16 @@
 #pragma once
 
 /* Base version of the PS5 Linux Launcher content. */
-#define WKAL_VERSION "0.2.0"
+#define WKAL_VERSION "0.2.1"
 
 /* Full build version */
 #include "wkali_version.h"
 
-/* Network Settings */
-#define WKALI_PORT 18181
+/* Network Settings — keep this port distinct from upstream WebKit Autoloader
+ * (18181) so the two installed apps have separate browser origins and cannot
+ * share an AppCache or steal each other's deeplink. Must match the deeplink in
+ * assets/param.json.template. */
+#define WKALI_PORT 18182
 
 /* Title ID of the installed homescreen app ("PS5 Linux Launcher") */
 #define WKAL_TITLE_ID "WKAL00002"

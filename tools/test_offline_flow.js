@@ -56,4 +56,19 @@ const registry = fs.readFileSync('tools/gen_file_registry.py', 'utf8');
 assert(!registry.includes('selected_exploit'), 'registry must not reference a selected exploit');
 assert(registry.includes('__complete__'), 'registry must create the completeness marker');
 
-console.log('Offline flow passed: one cached app, firmware-gated installer, no chain selection.');
+// 7. Isolate the browser origin from upstream WebKit Autoloader (port 18181).
+// AppCache is keyed by origin (scheme + host + port); sharing a port makes the
+// two installed titles load each other's cached /app/index.html.
+const wkali = fs.readFileSync('include/wkali.h', 'utf8');
+const param = fs.readFileSync('assets/param.json.template', 'utf8');
+const main = fs.readFileSync('src/main.c', 'utf8');
+const port = /#define\s+WKALI_PORT\s+(\d+)/.exec(wkali);
+assert(port, 'wkali.h must define WKALI_PORT');
+assert.notEqual(port[1], '18181', 'port must not collide with WebKit Autoloader');
+assert(param.includes('"deeplinkUri": "http://127.0.0.1:' + port[1] + '/app/index.html"'),
+  'deeplink must use WKALI_PORT');
+assert(main.includes('WKALI_PORT'), 'installer must serve on WKALI_PORT');
+assert(httpServer.includes('http://127.0.0.1:' + port[1]), 'server comment must match WKALI_PORT');
+assert(wkali.includes('WKAL_TITLE_ID "WKAL00002"'), 'title ID must differ from WKAL00001');
+
+console.log('Offline flow passed: one cached app, isolated origin, firmware-gated installer, no chain selection.');

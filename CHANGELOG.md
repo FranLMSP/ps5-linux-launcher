@@ -2,6 +2,13 @@
 
 All notable changes to this project will be documented in this file.
 
+## [v0.2.1] - 2026-12-26
+
+### Coexistence with WebKit Autoloader and upstream sync
+* **Fixed cache conflict**: The launcher now serves on `http://127.0.0.1:18182` (deeplink updated to match) instead of sharing port `18181` with upstream [ps5-webkit-autoloader](https://github.com/itsPLK/ps5-webkit-autoloader). AppCache is keyed by origin, so the two homescreen apps now keep separate caches and launching WebKit Autoloader no longer boots Linux.
+* **Synced with upstream WebKit Autoloader v0.9.1**: Confirmed the bundled modular Wobkot Relapse runtime and submodule pins (remote-loader v0.3.2, elfldr v0.28, unified-autoloader v0.1.8) match upstream, and ported upstream's `submodules: recursive` CI checkout fix so nested Wobkot assets are built in releases.
+* Added an offline-flow check that pins the origin/title-ID separation.
+
 ## [v0.2.0] - 2026-12-11
 
 ### Fully offline Wobkot chain

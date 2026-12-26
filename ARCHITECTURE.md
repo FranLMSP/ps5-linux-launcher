@@ -99,6 +99,18 @@ The cache layout is:
 The HTTP server's only firmware logic is inclusion of the manifest attribute on
 `/index.html`; it stores no chain selection in memory or on disk.
 
+### Origin isolation from WebKit Autoloader
+
+HTML5 AppCache (and localStorage/cookies) is keyed by origin — scheme, host and
+**port**. The launcher serves and installs on `http://127.0.0.1:18182` with title
+ID `WKAL00002` and thread name `ps5ll.elf`, whereas upstream
+[ps5-webkit-autoloader](https://github.com/itsPLK/ps5-webkit-autoloader) uses
+port `18181`, `WKAL00001` and `wkali.elf`. Even though both use the same
+`/app/index.html` deeplink and `/cache.appcache` manifest path, their distinct
+origins keep the two caches completely separate, so launching WebKit Autoloader
+can never load the Linux app from AppCache (and vice versa). `WKALI_PORT` and the
+deeplink in `assets/param.json.template` must be kept in sync.
+
 ## Build
 
 - `make page`: verify/download dependencies, then call
